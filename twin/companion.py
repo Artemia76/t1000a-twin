@@ -136,6 +136,11 @@ class Companion:
     def battery(self):
         return self.query(bytes([20]), expect=12)
 
+    def device_time(self):
+        """Heure du nœud (CMD_GET_DEVICE_TIME → RESP_CODE_CURR_TIME), ou None."""
+        r = [d for d in self.query(bytes([5]), expect=9) if d['code'] == 9]
+        return int.from_bytes(r[0]['raw'][1:5], 'little') if r else None
+
     def set_time(self, epoch):
         return self.query(bytes([6]) + struct.pack('<I', epoch), expect=0)
 
