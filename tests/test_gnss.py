@@ -1,6 +1,8 @@
 """GNSS périodique en intérieur : arrêt rapide sans satellite capté, puis essais espacés (10 → 30 min).
 
-Avec `gps period 10m`, une fenêtre d'acquisition dure jusqu'au fix, au plus 5 min (1 h avant le premier fix).
+Avec `gps period 10m`, une fenêtre d'acquisition dure jusqu'au fix, au plus 2 min (1 h avant le premier fix).
+Après une position 2D seule, le GNSS attend une position 3D 30 s au plus (relevé du 29/11 : à l'intérieur, la
+fenêtre restait allumée jusqu'à la limite).
 Si aucun satellite n'a de SNR dans les trames GSV au bout de 60 s, la fenêtre s'arrête et l'essai suivant est
 repoussé : période, 2 × période… au plus 30 min. Un satellite capté ou un fix remet le rythme normal.
 Le firmware force la sortie GSV ($PAIR062,3,1) au début de chaque fenêtre.
@@ -100,8 +102,30 @@ def test_ciel_faible_fenetre_complete(node):
     w = windows(node, t0)
     assert len(w) >= 2, w
     on_s = (w[0][1] - w[0][0]) / 1000
-    assert 295 <= on_s <= 305, f'des satellites sont captés : la fenêtre doit durer 5 min, pas {on_s:.0f} s'
+    assert 115 <= on_s <= 125, f'des satellites sont captés : la fenêtre doit durer 2 min, pas {on_s:.0f} s'
     assert round((w[1][0] - w[0][1]) / MIN) == 10, 'pas de veille lente quand des satellites sont captés'
+
+
+def test_fix_2d_attente_3d_bornee(node):
+    """Position 2D seule (pas de 3D) : la fenêtre se ferme 30 s après la première position, pas à 2 min."""
+    node.gnss.fix(48.8584, 2.2945, 35.0)
+    node.gnss.fix_mode = 2
+    try:
+        for _ in range(30):                 # laisser finir une fenêtre en cours (test précédent)
+            if not node.gnss.running:
+                break
+            node.run(5000)
+        assert not node.gnss.running
+        t0 = node.tw.now_ms()
+        assert cli(node.comp, 'gps period 10m') == 'OK'
+        node.run(12 * MIN)
+        w = windows(node, t0)
+        assert len(w) >= 2, w
+        on_s = [(e - s) / 1000 for s, e in w if e is not None]
+        assert all(28 <= x <= 40 for x in on_s), f'fenêtres de {on_s} s (attente 3D de 30 s attendue)'
+        assert round((w[1][0] - w[0][1]) / MIN) == 10, 'rythme normal de 10 min attendu'
+    finally:
+        node.gnss.fix_mode = 3
 
 
 def test_mode_continu_jamais_coupe(node):
