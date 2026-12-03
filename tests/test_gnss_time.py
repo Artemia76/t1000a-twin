@@ -19,10 +19,11 @@ def cli(c, line):
     return r[0]['raw'][1:].decode()
 
 
-def boot(elf, date_after_s):
-    n = T1000A(elf, name=f'heure{date_after_s}')
+def boot(elf, date_after_s, rollover_s=0):
+    n = T1000A(elf, name=f'heure{date_after_s}-{rollover_s}')
     n.gnss.fix(49.65, 0.32, 100.0)
     n.gnss.date_after_s = date_after_s
+    n.gnss.rollover_s = rollover_s
     n.run(4000)
     c = Companion(n).start()
     c.app_start()                       # pas de set_time : seule le GNSS peut régler l'heure
@@ -48,3 +49,17 @@ def test_heure_reglee_des_la_premiere_fenetre(meshcore_elf, date_after_s):
         f'heure du nœud {t} contre GNSS {gps} (écart {None if t is None else t - gps} s), date après {date_after_s} s'
     on = gnss_on_s(n)
     assert on is not None and on < 60, f'fenêtre de {on} s : elle doit se fermer une fois l\'heure réglée'
+
+
+def test_date_2080_ignoree(meshcore_elf):
+    """Boîtier, 03/12/2026 : après la mise sous tension, l'AG3335 donne le 05/01/2080 pendant 25 à 55 s, parfois
+    avec une position. Pris tel quel, le nœud passerait en 2080 et l'appli ne pourrait plus le corriger (elle
+    n'avance que l'heure). Le firmware ignore une date hors plage (avant sa compilation, ou à plus de 10 ans)."""
+    n, c = boot(meshcore_elf, 0, rollover_s=20)
+    assert cli(c, 'gps on') == 'OK' and cli(c, 'gps period 10m') == 'OK'
+    n.run(2 * MIN)
+    gps = int(n.gnss.utc().timestamp())
+    t = c.device_time()
+    assert t is not None and abs(t - gps) <= 2, f'heure du nœud {t} contre GNSS {gps} (écart {t - gps} s)'
+    on = gnss_on_s(n)
+    assert on is not None and on < 60, f'fenêtre de {on} s'

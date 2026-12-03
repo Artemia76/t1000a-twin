@@ -1,6 +1,10 @@
 """Aides partagées par les tests du jumeau : console BLE (service GUS), câble de charge, heure de référence."""
 
-NOW = 1794571200            # 13/11/2026 12:00 UTC, heure posée par le téléphone virtuel
+import datetime
+
+# heure posée par le téléphone virtuel : aujourd'hui à midi UTC, comme l'heure du GNSS simulé (twin/ag3335.py), que le
+# firmware refuse si elle précède sa compilation
+NOW = int(datetime.datetime.now(datetime.timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0).timestamp())
 
 # Chargeur : câble sur MSIO0 (≈ 2,5 V branché, ≈ 35 mV débranché), état de charge sur AON4 (bas = en charge)
 CABLE, CHG_STAT = 0, 0x24

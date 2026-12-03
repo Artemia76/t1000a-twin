@@ -10,6 +10,8 @@ GGA, GSA (mode 1 sans position), GSV puis RMC selon le scénario :
     gnss.fix_mode = 2                  : position 2D seulement (GSA mode 2, ciel partiel), 3 par défaut
     gnss.date_after_s = n              : RMC sans date pendant les n premières secondes après la mise sous
                                          tension, même avec une position (date pas encore connue du récepteur)
+    gnss.rollover_s = n                : date 05/01/2080 (repli de semaine GPS) pendant les n premières secondes après
+                                         la mise sous tension, même avec une position (vu sur le boîtier le 03/12/2026)
     gnss.track(fn)                     : fn(secondes) -> (lat, lon, alt[, sats]) ou None
 GSV (satellites en vue, 4 par trame, SNR vide s'ils ne sont pas captés) suit l'ordre de sortie de l'AG3335
 (GGA, GLL, GSA, GSV, RMC, VTG : la fin d'une époque est RMC). Son débit se règle par $PAIR062,3,<n>
@@ -39,10 +41,12 @@ def _deg(v, lat):
 
 class AG3335:
     def __init__(self, tw, gpio, uart, uart_id=1, en=EN, reset=RESET,
-                 utc0=datetime.datetime(2026, 11, 13, 12, 0, 0, tzinfo=datetime.timezone.utc)):
+                 utc0=None):
         self.tw, self.gpio, self.uart, self.uid = tw, gpio, uart, uart_id
         self.en, self.rst = en, reset
-        self.utc0 = utc0
+        # le firmware refuse une date antérieure à sa compilation (moins un jour) : par défaut aujourd'hui à midi UTC
+        self.utc0 = utc0 or datetime.datetime.now(datetime.timezone.utc).replace(hour=12, minute=0, second=0,
+                                                                                microsecond=0)
         self.position = None
         self.sky = 0                        # satellites captés (SNR) sans position
         self.in_view = 12                   # satellites en vue d'après l'almanach (GSV, SNR vide si non captés)
@@ -50,6 +54,7 @@ class AG3335:
         self.ttff_s = 0                     # délai avant le premier fix après la mise sous tension
         self.fix_mode = 3                   # GSA : 2 = position 2D, 3 = 3D
         self.date_after_s = 0               # RMC sans date avant ce délai (s) après la mise sous tension
+        self.rollover_s = 0                 # date 05/01/2080 avant ce délai (s) après la mise sous tension
         self.running = False
         self.t_on = None
         self.ev = None
@@ -102,8 +107,8 @@ class AG3335:
         self.ev = self.tw.schedule_ms(1000, self._tick)
         t = self.utc()
         hms = t.strftime('%H%M%S') + '.000'
-        dmy = t.strftime('%d%m%y')
         up = (self.tw.now() - self.t_on) / 64e6
+        dmy = '050180' if up < self.rollover_s else t.strftime('%d%m%y')
         pos = self.position(up) if callable(self.position) and up >= self.ttff_s else None
         if pos:
             lat, lon, alt = pos[:3]
