@@ -8,7 +8,11 @@ La pile est remplacée au niveau de l'API du SDK (ble_stack_init, ble_gap_*, ble
     refusée (ATT 0x05) tant que l'appairage n'a pas réussi ;
   * appairage par code (TK) : le code saisi sur le téléphone est comparé à celui que le firmware fournit ;
   * liaisons (bonding) conservées à travers les redémarrages du MCU, comme dans la NVDS ;
-  * notifications : file limitée (8) vidée à chaque intervalle de connexion → contre-pression réaliste.
+  * notifications : file limitée (8) vidée à chaque intervalle de connexion → contre-pression réaliste ;
+  * « Service Changed » : ble_gatts_service_changed() marque toutes les liaisons ; à la connexion suivante d'un
+    appareil lié, la pile lui envoie l'indication (0x2A05) et efface la marque (gatt_recovery_cccd_patch, flash).
+    Le téléphone peut garder les poignées en cache comme Android (Phone(gatt_cache=True)) : sans indication,
+    il continue d'utiliser celles d'un firmware précédent.
 """
 import struct
 
@@ -64,6 +68,7 @@ class BleStack:
             'ble_gap_data_length_set': lambda a, b: SUCCESS,
             'ble_gap_pref_phy_set': lambda a, b: SUCCESS,
             'ble_gap_conn_param_update': lambda idx, p: SUCCESS,
+            'ble_gatts_service_changed': self._service_changed,
         }
         for name, fn in api.items():
             tw.on(name, fn)
@@ -353,8 +358,25 @@ class BleStack:
             'evt.gapc_evt.params.connected.sup_timeout': 400, 'evt.gapc_evt.params.connected.peer_addr_type': 1,
             'evt.gapc_evt.params.connected.peer_addr.addr': phone.addr})
         self._later(30, self._mtu, phone.mtu)
+        if self.bonds.get(phone.addr, {}).get('svc_changed'):
+            self._later(40, self._send_service_changed)
         if phone.addr in self.bonds and phone.auto_encrypt:
             self._later(60, self._encrypted, SUCCESS)
+
+    def _service_changed(self):
+        for b in self.bonds.values():
+            b['svc_changed'] = True
+        self.tw.log('ble_service_changed', bonds=len(self.bonds))
+        return None
+
+    def _send_service_changed(self):
+        c = self.conn
+        if c is None:
+            return
+        b = self.bonds.get(c['phone'].addr)
+        if b and b.pop('svc_changed', False):
+            self.tw.log('ble_service_changed_ind', phone=c['phone'].name)
+            c['phone']._service_changed()
 
     def _mtu(self, mtu):
         if self.conn:
@@ -439,7 +461,8 @@ class BleStack:
 class Phone:
     """Téléphone virtuel : central BLE qui se connecte, s'appaire et échange avec les services GATT."""
 
-    def __init__(self, ble, passkey=123456, addr=None, mtu=247, interval_ms=15, auto_encrypt=True, name='téléphone'):
+    def __init__(self, ble, passkey=123456, addr=None, mtu=247, interval_ms=15, auto_encrypt=True, name='téléphone',
+                 gatt_cache=False):
         self.ble, self.tw = ble, ble.tw
         self.passkey = passkey
         self.addr = addr or bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0xC6])
@@ -453,7 +476,19 @@ class Phone:
         self.write_results = []             # (poignée, statut)
         self.read_results = []
         self.events = []
+        self.gatt_cache = gatt_cache        # comme Android : poignées gardées d'une connexion à l'autre
+        self.cache = {}                     # uuid -> poignée de la valeur
         ble.phones.append(self)
+
+    def handle(self, uuid_bytes):
+        if not self.gatt_cache:
+            return self.ble.find(uuid_bytes)
+        if uuid_bytes not in self.cache:
+            h = self.ble.find(uuid_bytes)
+            if h is None:
+                return None
+            self.cache[uuid_bytes] = h
+        return self.cache[uuid_bytes]
 
     def scan(self):
         return {'name': self.ble.adv_name(), 'mac': self.ble.mac[::-1].hex(':').upper(),
@@ -472,7 +507,7 @@ class Phone:
         self.ble._pair_request()
 
     def write(self, uuid_or_handle, data, response=True):
-        h = uuid_or_handle if isinstance(uuid_or_handle, int) else self.ble.find(uuid_or_handle)
+        h = uuid_or_handle if isinstance(uuid_or_handle, int) else self.handle(uuid_or_handle)
         if h is None:
             raise KeyError(f'caractéristique {uuid_or_handle!r} absente de la base GATT')
         err = self.ble._phone_write(h, bytes(data), response)
@@ -481,11 +516,11 @@ class Phone:
         return err
 
     def subscribe(self, uuid_bytes):
-        h = self.ble.find(uuid_bytes)
+        h = self.handle(uuid_bytes)
         return self.write(h + 1, b'\x01\x00')
 
     def read(self, uuid_or_handle):
-        h = uuid_or_handle if isinstance(uuid_or_handle, int) else self.ble.find(uuid_or_handle)
+        h = uuid_or_handle if isinstance(uuid_or_handle, int) else self.handle(uuid_or_handle)
         err = self.ble._phone_read(h)
         if err is not None:
             self.read_results.append((h, err, b''))
@@ -496,6 +531,10 @@ class Phone:
         self.notifications.append((self.tw.now(), handle, uuid, data))
         for f in self.on_notify:
             f(uuid, data)
+
+    def _service_changed(self):
+        self.cache.clear()                  # Android : redécouverte des services
+        self.events.append((self.tw.now(), 'service_changed'))
 
     def _write_done(self, handle, status):
         self.write_results.append((handle, status))
