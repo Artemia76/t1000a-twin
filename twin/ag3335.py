@@ -8,6 +8,8 @@ GGA, GSA (mode 1 sans position), GSV puis RMC selon le scénario :
     gnss.weak_sky(n)                   : n satellites captés (SNR), pas de position
     gnss.fix(lat, lon, alt=50, sats=9) : position fixe, `sats` satellites captés
     gnss.fix_mode = 2                  : position 2D seulement (GSA mode 2, ciel partiel), 3 par défaut
+    gnss.date_after_s = n              : RMC sans date pendant les n premières secondes après la mise sous
+                                         tension, même avec une position (date pas encore connue du récepteur)
     gnss.track(fn)                     : fn(secondes) -> (lat, lon, alt[, sats]) ou None
 GSV (satellites en vue, 4 par trame, SNR vide s'ils ne sont pas captés) suit l'ordre de sortie de l'AG3335
 (GGA, GLL, GSA, GSV, RMC, VTG : la fin d'une époque est RMC). Son débit se règle par $PAIR062,3,<n>
@@ -47,6 +49,7 @@ class AG3335:
         self.gsv_rate = 1                   # PAIR062,3 : 0 = GSV coupée
         self.ttff_s = 0                     # délai avant le premier fix après la mise sous tension
         self.fix_mode = 3                   # GSA : 2 = position 2D, 3 = 3D
+        self.date_after_s = 0               # RMC sans date avant ce délai (s) après la mise sous tension
         self.running = False
         self.t_on = None
         self.ev = None
@@ -110,7 +113,8 @@ class AG3335:
             out = nmea(f'GNGGA,{hms},{la},{ns},{lo},{ew},1,{sats:02d},0.9,{alt:.1f},M,47.0,M,,')
             out += nmea(f'GNGSA,A,{self.fix_mode},01,02,03,04,05,06,07,08,09,,,,1.5,0.9,1.2,1')
             out += self._gsv(sats)
-            out += nmea(f'GNRMC,{hms},A,{la},{ns},{lo},{ew},0.00,0.00,{dmy},,,A,V')
+            date = dmy if up >= self.date_after_s else ''
+            out += nmea(f'GNRMC,{hms},A,{la},{ns},{lo},{ew},0.00,0.00,{date},,,A,V')
         else:
             out = nmea(f'GNGGA,{hms},,,,,0,00,99.9,,,,,,')
             out += nmea('GNGSA,A,1,,,,,,,,,,,,,99.9,99.9,99.9,1')     # l'AG3335 envoie GSA à chaque époque
