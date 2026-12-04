@@ -63,3 +63,19 @@ def test_date_2080_ignoree(meshcore_elf):
     assert t is not None and abs(t - gps) <= 2, f'heure du nœud {t} contre GNSS {gps} (écart {t - gps} s)'
     on = gnss_on_s(n)
     assert on is not None and on < 60, f'fenêtre de {on} s'
+
+
+def test_premiere_position_tardive(meshcore_elf):
+    """Boîtier, 03/12/2026 : après un redémarrage, première position au-delà de 120 s (133 s, puis ~6 min). La limite
+    de la fenêtre passe de GPS_FIRST_FIX_TIMEOUT à 120 s dès que la position est enregistrée : la fenêtre se fermait
+    à la première position, sans régler l'heure (réglée seulement à la fenêtre suivante, 10 min plus tard)."""
+    n, c = boot(meshcore_elf, 0)
+    n.gnss.ttff_s = 150
+    n.gnss.sky = 5                      # satellites captés avant la position : pas de fermeture « en intérieur »
+    assert cli(c, 'gps on') == 'OK' and cli(c, 'gps period 10m') == 'OK'
+    n.run(4 * MIN)                      # première fenêtre seulement
+    gps = int(n.gnss.utc().timestamp())
+    t = c.device_time()
+    assert t is not None and abs(t - gps) <= 2, f'heure du nœud {t} contre GNSS {gps} (écart {t - gps} s)'
+    on = gnss_on_s(n)
+    assert on is not None and on < 200, f'fenêtre de {on} s : elle doit se fermer une fois l\'heure réglée'
